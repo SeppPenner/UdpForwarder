@@ -27,9 +27,9 @@ internal sealed class UdpForwarder
     /// <summary>
     /// The UDP connection retry policy.
     /// </summary>
-    private static readonly RetryPolicy RetryPolicy = Policy
+    private static readonly AsyncRetryPolicy RetryPolicy = Policy
               .Handle<Exception>()
-              .WaitAndRetryForever(
+              .WaitAndRetryForeverAsync(
                 sleepDurationProvider: retryAttempt =>
                 {
                     if (retryAttempt < 5)
@@ -77,30 +77,36 @@ internal sealed class UdpForwarder
     }
 
     /// <summary>
-    /// Starts the UDP forwarding.
+    /// Starts the UDP forwarding. The task runs until the given token is cancelled or
+    /// <see cref="StopForwarding"/> is called.
     /// </summary>
     /// <param name="cancellationToken">The cancellation token.</param>
     public async Task StartForwarding(CancellationToken cancellationToken)
     {
         this.cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var stoppingToken = this.cancellationTokenSource.Token;
         this.logger.Information("Starting UDP forwarding.");
 
         try
         {
-            while (true)
+            var forwardEndpoint = this.udpForwarderConfiguration.ForwardEndpoint
+                ?? throw new ConfigurationException("The forward host is invalid.");
+
+            while (!stoppingToken.IsCancellationRequested)
             {
                 // Check if the clients are connected.
                 while (this.listenClient is null || this.forwardClient is null)
                 {
                     // Clients are not yet connected, try to reconnect with Polly.
-                    await RetryPolicy.Execute(this.Reconnect);
+                    await RetryPolicy.ExecuteAsync(_ => this.Reconnect(), stoppingToken);
                 }
 
                 // Get data in receive task.
                 var receiveTask = this.listenClient.ReceiveAsync();
 
-                // Wait for data or timeout.
-                var completedTask = await Task.WhenAny(receiveTask, Task.Delay(this.udpForwarderConfiguration.Timeout, this.cancellationTokenSource.Token));
+                // Wait for data, for the idle timeout or for the service to stop.
+                var timeoutTask = Task.Delay(this.udpForwarderConfiguration.Timeout, stoppingToken);
+                var completedTask = await Task.WhenAny(receiveTask, timeoutTask);
 
                 if (completedTask == receiveTask)
                 {
@@ -109,41 +115,47 @@ internal sealed class UdpForwarder
                     var receivedData = receivedResult.Buffer;
 
                     // Forward data.
-                    await this.forwardClient.SendAsync(receivedData, receivedData.Length, this.udpForwarderConfiguration.ForwardEndpoint);
+                    await this.forwardClient.SendAsync(receivedData, receivedData.Length, forwardEndpoint);
 
                     this.logger.Information("Forwarded {Bytes} bytes", receivedData.Length);
-
-                    // Reset the timeout.
-                    this.cancellationTokenSource.CancelAfter(this.udpForwarderConfiguration.Timeout);
                 }
                 else
                 {
+                    // The service is stopping, leave the loop.
+                    stoppingToken.ThrowIfCancellationRequested();
+
+                    // The receive task is abandoned now and faults as soon as the client is disposed,
+                    // observe it so that it does not end up as an unobserved task exception.
+                    _ = receiveTask.ContinueWith(static task => task.Exception, TaskContinuationOptions.OnlyOnFaulted);
+
                     // Timeout reached, reconnect.
-                    this.logger.Information("Reached timeout, reconnecting now");
+                    this.logger.Information("Reached the timeout of {Timeout}, reconnecting now", this.udpForwarderConfiguration.Timeout);
                     await this.Reconnect();
                 }
             }
         }
-        catch (SocketException ex)
+        catch (OperationCanceledException)
         {
-#pragma warning disable Serilog004 // Constant MessageTemplate verifier
-            this.logger.Error(ex, ex.Message);
-#pragma warning restore Serilog004 // Constant MessageTemplate verifier
+            // The service is stopping, that is not an error.
+        }
+        catch (Exception ex)
+        {
+            this.logger.Error(ex, "The UDP forwarding stopped unexpectedly: {Message}", ex.Message);
         }
         finally
         {
             // Close connections.
             await this.CloseConnections();
+            this.logger.Information("Stopped UDP forwarding.");
         }
     }
 
     /// <summary>
     /// Stops the UDP forwarding.
     /// </summary>
-    public void StopForwarding(CancellationToken cancellationToken)
+    public void StopForwarding()
     {
-        this.cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        this.cancellationTokenSource?.Cancel();
+        this.cancellationTokenSource.Cancel();
     }
 
     /// <summary>
@@ -160,8 +172,6 @@ internal sealed class UdpForwarder
     /// </summary>
     private async Task CloseConnections()
     {
-        this.cancellationTokenSource?.Cancel();
-
         // Dispose the listen client.
         this.listenClient?.Close();
         this.listenClient?.Dispose();

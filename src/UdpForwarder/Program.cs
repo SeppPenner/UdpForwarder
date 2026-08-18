@@ -59,16 +59,21 @@ public static class Program
     /// <returns>The result code.</returns>
     public static async Task<int> Main(string[] args)
     {
-        ReadConfiguration();
+        // Set up the logging first, a configuration error needs to be logged as well.
         SetupLogging();
 
         try
         {
+            ReadConfiguration();
             Log.Information("Starting {ServiceName}, Version {Version}", ServiceName, ServiceVersion);
-            var currentLocation = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-            await CreateHostBuilder(args, currentLocation!).Build().RunAsync();
+            await CreateHostBuilder(args, AppContext.BaseDirectory).Build().RunAsync();
         }
-        catch(Exception exc)
+        catch (ConfigurationException exc)
+        {
+            Log.Fatal(exc, "The configuration is invalid: {Message}", exc.Message);
+            return 1;
+        }
+        catch (Exception exc)
         {
             Log.Fatal(exc, "Host terminated unexpectedly.");
             return 1;
@@ -105,21 +110,26 @@ public static class Program
     /// </summary>
     private static void ReadConfiguration()
     {
+        // Read the settings next to the executable. A Windows service starts in the system directory,
+        // a relative file name would not be found there.
+        var basePath = AppContext.BaseDirectory;
+
         var configurationBuilder = new ConfigurationBuilder();
+        configurationBuilder.SetBasePath(basePath);
         configurationBuilder.AddJsonFile("appsettings.json", false, true);
 
         if (!string.IsNullOrWhiteSpace(EnvironmentName))
         {
             var appsettingsFileName = $"appsettings.{EnvironmentName}.json";
 
-            if (File.Exists(appsettingsFileName))
+            if (File.Exists(Path.Combine(basePath, appsettingsFileName)))
             {
                 configurationBuilder.AddJsonFile(appsettingsFileName, false, true);
             }
         }
 
         var configuration = configurationBuilder.Build();
-        configuration.Bind(ServiceName, UdpForwarderConfiguration);
+        configuration.Bind(ConfigurationKeys.SectionName, UdpForwarderConfiguration);
 
         if (!UdpForwarderConfiguration.IsValid())
         {

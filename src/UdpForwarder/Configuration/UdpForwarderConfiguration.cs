@@ -15,6 +15,11 @@ namespace UdpForwarder.Configuration;
 public sealed class UdpForwarderConfiguration
 {
     /// <summary>
+    /// The cached forward endpoint.
+    /// </summary>
+    private IPEndPoint? forwardEndpoint;
+
+    /// <summary>
     /// Gets or sets the listen port.
     /// </summary>
     public int ListenPort { get; set; }
@@ -30,10 +35,31 @@ public sealed class UdpForwarderConfiguration
     public string ForwardHost { get; set; } = string.Empty;
 
     /// <summary>
-    /// Gets the forward endpoint.
+    /// Gets the forward endpoint, or null if the forward host is not an IP address.
     /// </summary>
+    /// <remarks>
+    /// The endpoint is built on the first access and cached afterwards, so it is available without
+    /// <see cref="IsValid"/> having been called before.
+    /// </remarks>
     [JsonIgnore]
-    public IPEndPoint? ForwardEndpoint { get; private set; }
+    public IPEndPoint? ForwardEndpoint
+    {
+        get
+        {
+            if (this.forwardEndpoint is not null)
+            {
+                return this.forwardEndpoint;
+            }
+
+            if (!IPAddress.TryParse(this.ForwardHost, out var ipAddress))
+            {
+                return null;
+            }
+
+            this.forwardEndpoint = new(ipAddress, this.ForwardPort);
+            return this.forwardEndpoint;
+        }
+    }
 
     /// <summary>
     /// Gets or sets the timeout seconds.
@@ -87,17 +113,16 @@ public sealed class UdpForwarderConfiguration
             throw new ConfigurationException("The heartbeat interval is invalid.");
         }
 
-        if (!IPAddress.TryParse(this.ForwardHost, out var ipAddress))
+        if (!IPAddress.TryParse(this.ForwardHost, out _))
         {
             throw new ConfigurationException("The forward host is invalid.");
         }
 
-        if (this.TimeoutSeconds < 0)
+        // A timeout of zero would let the forwarder reconnect in an endless loop.
+        if (this.TimeoutSeconds <= 0)
         {
             this.TimeoutSeconds = 30;
         }
-
-        this.ForwardEndpoint = new(ipAddress, this.ForwardPort);
 
         return true;
     }

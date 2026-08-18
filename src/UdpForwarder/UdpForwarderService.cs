@@ -63,10 +63,6 @@ internal sealed class UdpForwarderService : BackgroundService
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
         this.Logger.Information("Starting UDP forwarder service");
-        _ = Task.Run(async () =>
-        {
-            await this.udpForwarder.StartForwarding(cancellationToken);
-        }, cancellationToken);
         await base.StartAsync(cancellationToken);
     }
 
@@ -74,7 +70,7 @@ internal sealed class UdpForwarderService : BackgroundService
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         this.Logger.Information("Stopping UDP forwarder service");
-        this.udpForwarder.StopForwarding(cancellationToken);
+        this.udpForwarder.StopForwarding();
         await base.StopAsync(cancellationToken);
     }
 
@@ -83,12 +79,45 @@ internal sealed class UdpForwarderService : BackgroundService
     {
         this.Logger.Information("Executing UDP forwarder service");
 
+        // Start the forwarding. The task runs until the service stops, the token of ExecuteAsync is
+        // the one that is cancelled on shutdown.
+        var forwardingTask = this.udpForwarder.StartForwarding(cancellationToken);
+
         while (!cancellationToken.IsCancellationRequested)
         {
             // Run the heartbeat and log some memory information.
-            this.LogMemoryInformation();
-            await Task.Delay(this.ServiceConfiguration.ServiceDelayInMilliSeconds, cancellationToken);
+            this.LogHeartbeat();
+
+            try
+            {
+                await Task.Delay(this.ServiceConfiguration.ServiceDelayInMilliSeconds, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                // The service is stopping, that is not an error.
+                break;
+            }
         }
+
+        // Wait for the forwarding to shut down as well.
+        await forwardingTask;
+    }
+
+    /// <summary>
+    /// Logs the heartbeat if the heartbeat interval has elapsed since the last one.
+    /// </summary>
+    private void LogHeartbeat()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var heartbeatInterval = TimeSpan.FromMilliseconds(this.ServiceConfiguration.HeartbeatIntervalInMilliSeconds);
+
+        if (now - this.LastHeartbeatAt < heartbeatInterval)
+        {
+            return;
+        }
+
+        this.LastHeartbeatAt = now;
+        this.LogMemoryInformation();
     }
 
     /// <summary>

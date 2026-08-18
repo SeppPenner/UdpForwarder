@@ -25,7 +25,7 @@ public sealed class Startup
     /// <param name="configuration">The configuration.</param>
     public Startup(IConfiguration configuration)
     {
-        configuration.GetSection(Program.ServiceName).Bind(this.udpForwarderServiceConfiguration);
+        configuration.GetSection(ConfigurationKeys.SectionName).Bind(this.udpForwarderServiceConfiguration);
     }
 
     /// <summary>
