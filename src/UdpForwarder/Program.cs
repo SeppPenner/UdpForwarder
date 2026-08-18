@@ -90,15 +90,22 @@ public static class Program
     /// Creates the host builder.
     /// </summary>
     /// <param name="args">The arguments.</param>
-    /// <param name="currentLocation">The current assembly location.</param>
+    /// <param name="currentLocation">The directory of the executable.</param>
     /// <returns>A new <see cref="IHostBuilder"/>.</returns>
     private static IHostBuilder CreateHostBuilder(string[] args, string currentLocation)
     {
-        return Host.CreateDefaultBuilder(args).ConfigureWebHostDefaults(
-            webBuilder =>
+        return Host.CreateDefaultBuilder(args)
+            .UseContentRoot(currentLocation)
+            .ConfigureServices(services =>
             {
-                webBuilder.UseContentRoot(currentLocation);
-                webBuilder.UseStartup<Startup>();
+                // Add the configuration that was already read and validated above.
+                services.AddSingleton(UdpForwarderConfiguration);
+
+                // Add the logger.
+                services.AddSingleton(Log.Logger);
+
+                // Add the service that does the forwarding.
+                services.AddHostedService<UdpForwarderService>();
             })
             .UseSerilog()
             .UseWindowsService()

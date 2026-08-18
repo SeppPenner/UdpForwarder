@@ -9,7 +9,6 @@ those versions are still reachable through the tags `1.0.0` to `1.0.2`.
 ### JSON configuration (Adjust this to your needs)
 ```json
 {
-    "AllowedHosts": "*",
     "UdpForwarderService": {
         "ServiceDelayInMilliSeconds": 30000,
         "HeartbeatIntervalInMilliSeconds": 30000,

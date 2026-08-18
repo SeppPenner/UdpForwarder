@@ -6,6 +6,10 @@ global using System.Net.Sockets;
 global using System.Reflection;
 global using System.Text.Json.Serialization;
 
+global using Microsoft.Extensions.Configuration;
+global using Microsoft.Extensions.DependencyInjection;
+global using Microsoft.Extensions.Hosting;
+
 global using Polly;
 global using Polly.Retry;
 

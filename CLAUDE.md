@@ -10,17 +10,17 @@ no push script. A release is a pair of zip archives, one per platform.
 
 One solution `src/UdpForwarder.sln` with exactly one project:
 
-- `src/UdpForwarder/UdpForwarder.csproj`, SDK `Microsoft.NET.Sdk.Web`, `OutputType` `Exe`.
+- `src/UdpForwarder/UdpForwarder.csproj`, SDK `Microsoft.NET.Sdk`, `OutputType` `Exe`. Up to
+  version 1.0.3 this was `Microsoft.NET.Sdk.Web` with an ASP.NET Core host that never served a
+  single request, see the releasing section.
 
 Layout inside `src/UdpForwarder`:
 
-- `Program.cs`: the entry point. `ReadConfiguration` reads `appsettings.json` and validates it before
-  anything else happens, `SetupLogging` builds the global Serilog logger, `CreateHostBuilder` builds
-  the host with `ConfigureWebHostDefaults`, `UseStartup<Startup>`, `UseSerilog`, `UseWindowsService`
-  and `UseSystemd`.
-- `Startup.cs`: the ASP.NET Core pipeline and the dependency injection. It registers the
-  configuration object, the global Serilog logger and `UdpForwarderService` both as a singleton and
-  as `IHostedService`.
+- `Program.cs`: the entry point and the only place that wires anything up. `SetupLogging` builds the
+  global Serilog logger, `ReadConfiguration` reads `appsettings.json` and validates it before the host
+  exists, `CreateHostBuilder` builds the generic host with `UseContentRoot`, the three service
+  registrations (the validated configuration, the logger, the hosted service), `UseSerilog`,
+  `UseWindowsService` and `UseSystemd`.
 - `UdpForwarderService.cs`: a `BackgroundService`. It owns the `UdpForwarder`, starts the forwarding
   and logs a heartbeat with memory information.
 - `UdpForwarder.cs`: the forwarding itself. One `UdpClient` listens, a second one sends, a Polly
@@ -90,9 +90,10 @@ dotnet test src/UdpForwarder.sln
   the repository and no reachable network, but they do need the loopback interface, and they wait for
   real timeouts, which is where those six seconds go. Never claim a test run happened without running
   it.
-- Do not reference a package that the shared framework of the web SDK already contains.
-  `Microsoft.Extensions.Configuration.Json` and `Microsoft.Extensions.Hosting` were removed for
-  exactly that reason, NuGet reports them as `NU1510` and that breaks the build.
+- Do not reference a package that the shared framework already contains, NuGet reports it as
+  `NU1510` and that breaks the build. `Microsoft.Extensions.Configuration.Json` and
+  `Microsoft.Extensions.Hosting` are referenced again since version 1.0.4, which is correct: they are
+  only part of a shared framework when the web SDK is used, and this project does not use it any more.
 - Beyond the tests, a behaviour change is verified by running the published executable and reading
   its console output. The service logs `Clients connected, forwarding from ... to ...` once the
   sockets are up, and a heartbeat line every 30 seconds.
@@ -130,20 +131,22 @@ Do not silently "clean up" these, they are existing behaviour:
   section breaks every `appsettings.json` that is already deployed, including the ones in the
   released zip archives. Up to version 1.0.2 the code bound the assembly name instead, which is why
   those releases died at startup with `The listen port is invalid.`
-- **The configuration is read twice.** `Program.ReadConfiguration` builds its own
-  `ConfigurationBuilder` to validate before the host exists, `Startup` binds the same section again
-  out of the host configuration. Both read from the directory of the executable, not from the current
-  directory, which matters because a Windows service starts in `C:\Windows\System32`.
+- **The configuration is read before the host.** `Program.ReadConfiguration` builds its own
+  `ConfigurationBuilder` so that an invalid configuration is rejected before anything is started, and
+  exactly that validated instance is registered in the container. Nothing binds the section a second
+  time. The file is read from the directory of the executable, not from the current directory, which
+  matters because a Windows service starts in `C:\Windows\System32`. The host itself reads the same
+  file again through `Host.CreateDefaultBuilder`, but only for its own settings.
 - **`IsValid` throws instead of returning `false`.** Every failing check throws a
   `ConfigurationException`, so the method only ever returns `true`. The
   `InvalidOperationException("The configuration is invalid!")` in `Program.ReadConfiguration` is
   therefore unreachable, it stays as a backstop.
-- **A web host without endpoints.** The project uses `Microsoft.NET.Sdk.Web`, `Startup` calls
-  `AddControllers`, `AddRazorPagesOptions` and `MapControllers`, and there is not a single controller
-  or Razor page in the repository. A run therefore logs `No action descriptors found` and
-  `Now listening on: http://localhost:5000`, both are expected. The web host is what makes
-  `UseSerilogRequestLogging` and the hosted service registration work the way they do, so it stays,
-  but do not expect an HTTP API behind it.
+- **No web host, no open TCP port.** A run opens exactly two UDP sockets, the listen port and an
+  ephemeral one for sending, and no TCP port at all. Up to version 1.0.3 the service ran an ASP.NET
+  Core host with `AddControllers`, `AddRazorPagesOptions`, `MapControllers` and
+  `UseSerilogRequestLogging` without a single controller in the repository, which bound
+  `http://localhost:5000` and logged `No action descriptors found` on every start. Do not bring that
+  back for the hosted service, `AddHostedService` on the generic host does the same job.
 - **The forwarding is a task of `ExecuteAsync`, not of `StartAsync`.** `UdpForwarderService` starts
   the forwarding with the token of `ExecuteAsync`, which is the token that gets cancelled on
   shutdown. The token of `StartAsync` only signals a failed startup and must not be used for it.
@@ -158,9 +161,10 @@ Do not silently "clean up" these, they are existing behaviour:
   `LoggerConfig.GetLoggerConfiguration` builds a child logger per type that writes **into** the
   global logger as a sink and adds the `LoggerType` enricher. A message logged through the child
   therefore appears once, with the type in the output template.
-- **The `ILogger` alias.** `GlobalUsings.cs` aliases `ILogger = Serilog.ILogger` because
-  `Microsoft.Extensions.Logging.ILogger` arrives through `ImplicitUsings` of the web SDK and would be
-  ambiguous otherwise.
+- **The `ILogger` alias.** `GlobalUsings.cs` aliases `ILogger = Serilog.ILogger`. It was needed while
+  the web SDK pulled `Microsoft.Extensions.Logging` in through `ImplicitUsings`, and it stays so that
+  a later using of that namespace cannot silently turn every `ILogger` in this project into the other
+  one.
 - **Ports 1700 and 1800.** The defaults in `appsettings.json` are the Semtech UDP packet forwarder
   ports of a LoRaWAN gateway, and `ForwardHost` is a fixed address in a private network. They are
   example values, the tool itself knows nothing about LoRaWAN.
@@ -170,7 +174,9 @@ Do not silently "clean up" these, they are existing behaviour:
   It stays because the sibling repositories carry the same extension.
 - **The profile name in `launchSettings.json`** is `UdpForwarderService`, which happens to be spelled
   like the configuration section but has nothing to do with it. A profile name is only a label in
-  Visual Studio.
+  Visual Studio. The profile sets `DOTNET_ENVIRONMENT`, not `ASPNETCORE_ENVIRONMENT`, because the
+  generic host only reads the first one. `Program.EnvironmentName` still accepts both, in that order,
+  for machines that already set the ASP.NET variable in a service definition.
 - **`.gitignore` ignores `*.exe`, `[Bb]in` and `publish/`**, so a publish inside the working tree
   never lands in the repository by accident. Since version 1.0.3 the release archives are not
   committed either, see below.
@@ -212,6 +218,9 @@ Do not silently "clean up" these, they are existing behaviour:
 
 The version in the `Changelog.md` has four parts (`1.0.3.0`), the tag has three (`1.0.3`).
 GitVersion turns the tag into the assembly version.
+
+A self contained publish is 231 files and 79.7 MB unpacked. Version 1.0.3 was 355 files and 106.3 MB,
+because it still carried the ASP.NET Core runtime of the web host.
 
 Up to version 1.0.2 the archives were committed to `Published/<version>/` inside the repository and
 were framework dependent. Since version 1.0.3 they are self contained and live only as release
