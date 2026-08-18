@@ -29,4 +29,9 @@
         <PackageReference Include="Serilog.Sinks.Console" Version="6.0.0" />
     </ItemGroup>
 
+    <ItemGroup>
+        <!-- The test project needs access to the internal forwarder, the internal constants and the internal extensions. -->
+        <InternalsVisibleTo Include="UdpForwarder.Tests" />
+    </ItemGroup>
+
 </Project>
