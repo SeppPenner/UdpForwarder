@@ -69,7 +69,7 @@ dotnet build src/UdpForwarder.sln -c Release
 dotnet test src/UdpForwarder.sln
 ```
 
-- Single target framework `net10.0` in both projects, no multi-targeting. `RuntimeIdentifier` is not
+- Single target framework `net11.0` in both projects, no multi-targeting. `RuntimeIdentifier` is not
   set in the project file, the publish scripts pass `-r` on the command line.
 - All build properties live directly in the `.csproj` files and are duplicated there. There is **no**
   `Directory.Build.props` in this repository.
